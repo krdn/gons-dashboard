@@ -4,6 +4,7 @@ import {
   parseHealthBody,
   shouldDeploy,
   buildDeployArgs,
+  buildDockerCliArgs,
   parseRunningDigest,
   buildImageRef,
   upsertEnvKey,
@@ -44,6 +45,34 @@ describe("buildDeployArgs", () => {
       "compose", "-f", "/abs/docker-compose.yml", "--env-file", "/abs/.env",
       "up", "-d", "--no-deps", "app",
     ]);
+  });
+});
+
+describe("buildDockerCliArgs", () => {
+  it("DOCKER_HOST 미설정 시 --context 인자를 앞에 붙인다", () => {
+    expect(
+      buildDockerCliArgs(["inspect", "gons-dashboard-app"], {
+        dockerContext: "default",
+      }),
+    ).toEqual(["--context", "default", "inspect", "gons-dashboard-app"]);
+  });
+
+  it("DOCKER_HOST 가 설정되면 --context 인자를 생략해 DOCKER_HOST 가 우선하도록 한다", () => {
+    expect(
+      buildDockerCliArgs(["inspect", "gons-dashboard-app"], {
+        dockerContext: "default",
+        dockerHost: "tcp://docker-socket-proxy:2375",
+      }),
+    ).toEqual(["inspect", "gons-dashboard-app"]);
+  });
+
+  it("DOCKER_HOST 가 공백 문자열이면 미설정과 동일하게 --context 인자를 유지한다", () => {
+    expect(
+      buildDockerCliArgs(["version"], {
+        dockerContext: "home-server",
+        dockerHost: "   ",
+      }),
+    ).toEqual(["--context", "home-server", "version"]);
   });
 });
 

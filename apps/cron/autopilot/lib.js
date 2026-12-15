@@ -41,6 +41,20 @@ export function buildDeployArgs(composePath, envPath) {
 }
 
 /**
+ * docker CLI 호출 인자 조립.
+ * DOCKER_HOST 가 설정된 환경에서는 `--context` 를 명시 전달하면 DOCKER_HOST 가 무시되므로 생략한다.
+ * @param {string[]} dockerArgs
+ * @param {{ dockerContext?: string, dockerHost?: string }} [opts]
+ * @returns {string[]}
+ */
+export function buildDockerCliArgs(dockerArgs, opts = {}) {
+  const dockerHost = opts.dockerHost?.trim();
+  if (dockerHost) return [...dockerArgs];
+  const ctx = opts.dockerContext ?? "default";
+  return ["--context", ctx, ...dockerArgs];
+}
+
+/**
  * docker inspect 의 RepoDigest 문자열에서 sha256 digest 추출.
  * 감지는 digest 로 한다 — running 이 :latest 든 :sha- 든 RepoDigests 는 항상 존재하므로
  * sha 태그 정규식의 부트스트랩 갭(첫 배포 앵커 null)이 사라진다.

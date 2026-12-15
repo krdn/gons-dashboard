@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { promisify } from "node:util";
 
 // execFile mock — 인자 캡처 + util.promisify.custom로 실제 Node 동작 모사.
@@ -28,19 +28,50 @@ vi.mock("node:child_process", () => {
 
 // 동적 import로 mock 적용 후 모듈 로드
 let runDocker: typeof import("../src/shared/lib/docker/runDocker").runDocker;
+const originalDockerHost = process.env.DOCKER_HOST;
 
 beforeEach(async () => {
+  delete process.env.DOCKER_HOST;
   mockExecFile.mockClear();
   ({ runDocker } = await import("../src/shared/lib/docker/runDocker"));
 });
 
+afterEach(() => {
+  if (originalDockerHost === undefined) {
+    delete process.env.DOCKER_HOST;
+  } else {
+    process.env.DOCKER_HOST = originalDockerHost;
+  }
+});
+
 describe("runDocker", () => {
-  it("docker CLI을 정확한 context와 args로 호출한다", async () => {
+  it("DOCKER_HOST 미설정 시 docker CLI을 정확한 --context와 args로 호출한다", async () => {
     const out = await runDocker("home-server", ["container", "ls"]);
     expect(out).toBe("ok\n");
     expect(mockExecFile).toHaveBeenCalledWith(
       "docker",
       ["--context", "home-server", "container", "ls"],
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+  });
+
+  it("DOCKER_HOST 설정 시 --context 인자를 생략해 docker-socket-proxy 연결이 무시되지 않도록 한다", async () => {
+    process.env.DOCKER_HOST = "tcp://docker-socket-proxy:2375";
+    const out = await runDocker("default", ["container", "ls", "--all"]);
+    expect(out).toBe("ok\n");
+    expect(mockExecFile).toHaveBeenCalledWith(
+      "docker",
+      ["container", "ls", "--all"],
+      expect.objectContaining({ timeout: expect.any(Number) }),
+    );
+  });
+
+  it("DOCKER_HOST가 공백 문자열이면 미설정으로 취급해 --context를 유지한다", async () => {
+    process.env.DOCKER_HOST = "   ";
+    await runDocker("home-server", ["version"]);
+    expect(mockExecFile).toHaveBeenCalledWith(
+      "docker",
+      ["--context", "home-server", "version"],
       expect.objectContaining({ timeout: expect.any(Number) }),
     );
   });
