@@ -72,8 +72,8 @@ services:
     restart: unless-stopped
     read_only: true
     tmpfs:
-      - /run
-      - /tmp
+      - /run:rw,noexec,nosuid,nodev,size=16m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
     cap_drop:
       - ALL
     security_opt:
@@ -82,7 +82,7 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:
       CONTAINERS: 1
-      INFO: 1
+      INFO: 0
       VERSION: 1
       PING: 1
       EVENTS: 0
@@ -98,12 +98,12 @@ services:
       NETWORKS: 0
       SYSTEM: 0
       AUTH: 0
-    # 업스트림 기본 haproxy.cfg.template 은 `http-request deny unless METH_GET || { env(POST) -m bool }` 이
-    # ALLOW_START/ALLOW_STOP/ALLOW_RESTARTS 보다 앞에 위치해 POST=0 에서 컨테이너 시작·중지·재시작이 403 차단되며(#101),
-    # 반대로 POST=1 + CONTAINERS=1 조합은 컨테이너 생성(POST /containers/create)·삭제·exec 를 모두 열어버린다(#114).
-    # 또한 CONTAINERS=1 의 접두어 매칭이 archive/export/attach GET 경로까지 허용하는 한계(#182, #195)가 있으므로,
-    # tmpfs(/tmp/haproxy.cfg)에 POST=0 기반 최소권한 생명주기(start/stop/restart 만 POST 예외, kill 제외) 및
-    # 위험 하위 경로 차단 규칙을 생성하고 haproxy -c 문법 검증 후 기동한다.
+    # 업스트림 기본 haproxy.cfg.template 은:
+    # 1) POST=0 에서 ALLOW_START/STOP/RESTARTS 까지 403 차단하고(#101), POST=1 + CONTAINERS=1 은 컨테이너 생성을 열어버리며(#114),
+    # 2) 포괄 CONTAINERS=1 이 /containers/{id}/json(.Config.Env 평문 시크릿)·logs·top·archive·export·attach 를 모두 노출한다(#182, #189, #195).
+    # 이에 따라 tmpfs(/tmp/haproxy.cfg)에 Upgrade/비정규 경로(%, //, .., /./) 선제 차단, 정확한 method GET 전용 엄격 화이트리스트
+    # (/_ping, /version, /containers/json, /containers/{id}/stats) 및 16진수 컨테이너 ID 한정 생명주기 POST(start/stop/restart)만
+    # 허용하는 규칙을 생성하고 haproxy -c 문법 검증 후 기동한다.
     entrypoint:
       - /bin/sh
       - -ec
@@ -113,20 +113,20 @@ services:
           1|true|yes) BIND_CFG=":2375" ;;
           *) BIND_CFG="[::]:2375 v4v6" ;;
         esac
-        sed '/^frontend dockerfrontend$$/,$$d' /usr/local/etc/haproxy/haproxy.cfg.template > /tmp/haproxy.cfg
+        sed '/^backend docker-events$$/,$$d' /usr/local/etc/haproxy/haproxy.cfg.template > /tmp/haproxy.cfg
         cat >> /tmp/haproxy.cfg <<EOF
         frontend dockerfrontend
             bind $${BIND_CFG}
-            http-request allow if METH_POST { path,url_dec -m reg -i ^(/v[\d\.]+)?/containers/[a-zA-Z0-9_.-]+/restart$$ } { env(ALLOW_RESTARTS) -m bool }
-            http-request allow if METH_POST { path,url_dec -m reg -i ^(/v[\d\.]+)?/containers/[a-zA-Z0-9_.-]+/stop$$ } { env(ALLOW_STOP) -m bool }
-            http-request allow if METH_POST { path,url_dec -m reg -i ^(/v[\d\.]+)?/containers/[a-zA-Z0-9_.-]+/stop$$ } { env(ALLOW_RESTARTS) -m bool }
-            http-request allow if METH_POST { path,url_dec -m reg -i ^(/v[\d\.]+)?/containers/[a-zA-Z0-9_.-]+/start$$ } { env(ALLOW_START) -m bool }
-            http-request deny unless METH_GET || { env(POST) -m bool }
-            http-request deny if { path,url_dec -m reg -i ^(/v[\d\.]+)?(/libpod)?/containers/[a-zA-Z0-9_.-]+/(archive|export|attach|changes) }
-            http-request allow if { path,url_dec -m reg -i ^(/v[\d\.]+)?/_ping$$ } { env(PING) -m bool }
-            http-request allow if { path,url_dec -m reg -i ^(/v[\d\.]+)?/version$$ } { env(VERSION) -m bool }
-            http-request allow if { path,url_dec -m reg -i ^(/v[\d\.]+)?/info$$ } { env(INFO) -m bool }
-            http-request allow if { path,url_dec -m reg -i ^(/v[\d\.]+)?/containers(/|$$) } { env(CONTAINERS) -m bool }
+            http-request deny if { req.fhdr(Upgrade) -m found } || { req.fhdr(Connection) -i -m sub upgrade }
+            http-request deny if { path -m sub % } || { path -m sub // } || { path -m sub .. } || { path -m sub /./ } || { path -m end /. }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/restart$$ } { env(ALLOW_RESTARTS) -m bool }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/stop$$ } { env(ALLOW_STOP) -m bool }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/start$$ } { env(ALLOW_START) -m bool }
+            http-request deny unless { method GET }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/_ping$$ } { env(PING) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/version$$ } { env(VERSION) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/json$$ } { env(CONTAINERS) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/stats$$ } { env(CONTAINERS) -m bool }
             http-request deny
             default_backend dockerbackend
         EOF

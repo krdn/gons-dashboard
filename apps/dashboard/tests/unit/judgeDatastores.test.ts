@@ -15,7 +15,11 @@ const EXPOSED = DATASTORE_INSTANCES.find(
 )!;
 const NOT_EXPOSED = DATASTORE_INSTANCES.find((i) => i.port == null)!;
 
-function find(verdicts: ReturnType<typeof judgeDatastores>, kind: string, target: string) {
+function find(
+  verdicts: ReturnType<typeof judgeDatastores>,
+  kind: string,
+  target: string,
+) {
   return verdicts.find((v) => v.kind === kind && v.target === target)!;
 }
 
@@ -116,36 +120,103 @@ describe("judgeDatastores", () => {
       observed: true,
     };
     expect(
-      find(judgeDatastores([{ ...base, reachable: false }]), EXPOSED.kind, EXPOSED.target)
-        .status,
+      find(
+        judgeDatastores([{ ...base, reachable: false }]),
+        EXPOSED.kind,
+        EXPOSED.target,
+      ).status,
     ).toBe("critical");
     expect(
-      find(judgeDatastores([{ ...base, reachable: true }]), EXPOSED.kind, EXPOSED.target)
-        .status,
+      find(
+        judgeDatastores([{ ...base, reachable: true }]),
+        EXPOSED.kind,
+        EXPOSED.target,
+      ).status,
     ).toBe("ok");
   });
 
   it("PG 와 Redis 의 동명 인스턴스가 서로의 판정을 덮어쓰지 않는다", () => {
-    // gons-dashboard 는 PG·Redis 양쪽에 존재한다. target 만으로 매칭하면
-    // Redis 관측치가 PG 행에 붙는다.
+    // ais-prod 는 PG(5438)·Redis(6385) 양쪽에 호스트 포트로 존재한다.
+    // target 만으로 매칭하면 Redis 관측치가 PG 행에 붙는다.
     const pg = DATASTORE_INSTANCES.find(
-      (i) => i.kind === "pg" && i.target === "gons-dashboard",
+      (i) => i.kind === "pg" && i.target === "ais-prod",
     )!;
     const redis = DATASTORE_INSTANCES.find(
-      (i) => i.kind === "redis" && i.target === "gons-dashboard",
+      (i) => i.kind === "redis" && i.target === "ais-prod",
     )!;
     const verdicts = judgeDatastores([
-      { kind: "pg", target: "gons-dashboard", port: pg.port, observed: true, reachable: true },
+      {
+        kind: "pg",
+        target: "ais-prod",
+        port: pg.port,
+        observed: true,
+        reachable: true,
+      },
       {
         kind: "redis",
-        target: "gons-dashboard",
+        target: "ais-prod",
         port: redis.port,
         observed: true,
         reachable: false,
       },
     ]);
-    expect(find(verdicts, "pg", "gons-dashboard").status).toBe("ok");
-    expect(find(verdicts, "redis", "gons-dashboard").status).toBe("critical");
+    expect(find(verdicts, "pg", "ais-prod").status).toBe("ok");
+    expect(find(verdicts, "redis", "ais-prod").status).toBe("critical");
+  });
+
+  it("Phase 1-B: gons-dashboard Redis(포트 6390 제거)는 미노출로 취급되어 오탐 critical을 내지 않고 docker exec 지표로 ok 승격된다", () => {
+    const redis = DATASTORE_INSTANCES.find(
+      (i) => i.kind === "redis" && i.target === "gons-dashboard",
+    )!;
+    expect(redis.port).toBeUndefined();
+
+    // 컷오버 중 구 에이전트가 6390 실패를 보고하더라도 critical 경보가 아닌 not-exposed unknown이어야 한다.
+    const staleReport = judgeDatastores([
+      {
+        kind: "pg",
+        target: "gons-dashboard",
+        port: 5440,
+        observed: true,
+        reachable: true,
+      },
+      {
+        kind: "redis",
+        target: "gons-dashboard",
+        port: 6390,
+        observed: true,
+        reachable: false,
+      },
+    ]);
+    expect(find(staleReport, "pg", "gons-dashboard").status).toBe("ok");
+    expect(find(staleReport, "redis", "gons-dashboard").status).toBe("unknown");
+    expect(find(staleReport, "redis", "gons-dashboard").detail.reason).toBe(
+      "not-exposed",
+    );
+
+    // gons-security-collect.sh 의 docker exec 심층지표가 들어오면 ok 로 승격된다.
+    const promoted = judgeDatastores(
+      [
+        {
+          kind: "pg",
+          target: "gons-dashboard",
+          port: 5440,
+          observed: true,
+          reachable: true,
+        },
+      ],
+      [
+        {
+          kind: "redis",
+          target: "gons-dashboard",
+          observed: true,
+          memBytes: 2 * 1024 * 1024,
+        },
+      ],
+    );
+    expect(find(promoted, "redis", "gons-dashboard").status).toBe("ok");
+    expect(find(promoted, "redis", "gons-dashboard").detail.via).toBe(
+      "docker-exec",
+    );
   });
 
   it("같은 (kind,target) 이 중복 보고되면 순서와 무관하게 unknown(duplicate-report)", () => {
@@ -180,9 +251,18 @@ describe("judgeDatastores", () => {
     // Phase 3 에서는 영구 not-exposed 였다. Phase 4 의 docker exec 채널이
     // 실제 liveness 근거를 주므로 "살아있는데 회색"을 해소한다.
     const v = find(
-      judgeDatastores([], [
-        { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: true, conns: 6, maxConns: 100 },
-      ]),
+      judgeDatastores(
+        [],
+        [
+          {
+            kind: NOT_EXPOSED.kind,
+            target: NOT_EXPOSED.target,
+            observed: true,
+            conns: 6,
+            maxConns: 100,
+          },
+        ],
+      ),
       NOT_EXPOSED.kind,
       NOT_EXPOSED.target,
     );
@@ -193,9 +273,17 @@ describe("judgeDatastores", () => {
   it("승격 근거가 실패 관측이면 not-exposed 를 유지한다", () => {
     // observed:false 는 근거가 아니다 — 관측 실패로 ok 를 만들면 최악의 오탐.
     const v = find(
-      judgeDatastores([], [
-        { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: false, reason: "exec-failed-rc1" },
-      ]),
+      judgeDatastores(
+        [],
+        [
+          {
+            kind: NOT_EXPOSED.kind,
+            target: NOT_EXPOSED.target,
+            observed: false,
+            reason: "exec-failed-rc1",
+          },
+        ],
+      ),
       NOT_EXPOSED.kind,
       NOT_EXPOSED.target,
     );
@@ -207,9 +295,16 @@ describe("judgeDatastores", () => {
     // 스키마상 합법인 조합이지만 심층 판정은 이를 unknown(no-metrics)으로 본다.
     // 승격하면 liveness=ok / 지표=unknown 이라는 모순된 한 줄이 나온다.
     const v = find(
-      judgeDatastores([], [
-        { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: true },
-      ]),
+      judgeDatastores(
+        [],
+        [
+          {
+            kind: NOT_EXPOSED.kind,
+            target: NOT_EXPOSED.target,
+            observed: true,
+          },
+        ],
+      ),
       NOT_EXPOSED.kind,
       NOT_EXPOSED.target,
     );
@@ -219,9 +314,18 @@ describe("judgeDatastores", () => {
 
   it("maxConns=0 도 승격 근거가 아니다", () => {
     const v = find(
-      judgeDatastores([], [
-        { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: true, conns: 0, maxConns: 0 },
-      ]),
+      judgeDatastores(
+        [],
+        [
+          {
+            kind: NOT_EXPOSED.kind,
+            target: NOT_EXPOSED.target,
+            observed: true,
+            conns: 0,
+            maxConns: 0,
+          },
+        ],
+      ),
       NOT_EXPOSED.kind,
       NOT_EXPOSED.target,
     );
@@ -229,16 +333,38 @@ describe("judgeDatastores", () => {
   });
 
   it("모순되는 중복 stat 보고는 순서와 무관하게 승격하지 않는다", () => {
-    const good = { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: true as const, conns: 6, maxConns: 100 };
-    const bad = { kind: NOT_EXPOSED.kind, target: NOT_EXPOSED.target, observed: false as const, reason: "exec-failed-rc1" };
-    for (const obs of [[good, bad], [bad, good]]) {
-      const v = find(judgeDatastores([], obs), NOT_EXPOSED.kind, NOT_EXPOSED.target);
+    const good = {
+      kind: NOT_EXPOSED.kind,
+      target: NOT_EXPOSED.target,
+      observed: true as const,
+      conns: 6,
+      maxConns: 100,
+    };
+    const bad = {
+      kind: NOT_EXPOSED.kind,
+      target: NOT_EXPOSED.target,
+      observed: false as const,
+      reason: "exec-failed-rc1",
+    };
+    for (const obs of [
+      [good, bad],
+      [bad, good],
+    ]) {
+      const v = find(
+        judgeDatastores([], obs),
+        NOT_EXPOSED.kind,
+        NOT_EXPOSED.target,
+      );
       expect(v.status).toBe("unknown");
     }
   });
 
   it("심층지표가 아예 없으면 종전대로 not-exposed", () => {
-    const v = find(judgeDatastores([], undefined), NOT_EXPOSED.kind, NOT_EXPOSED.target);
+    const v = find(
+      judgeDatastores([], undefined),
+      NOT_EXPOSED.kind,
+      NOT_EXPOSED.target,
+    );
     expect(v.status).toBe("unknown");
     expect(v.detail.reason).toBe("not-exposed");
   });
@@ -247,8 +373,24 @@ describe("judgeDatastores", () => {
     // 노출 인스턴스는 네트워크 프로브가 1차 근거다 — stat 이 있다고 덮으면 안 된다.
     const v = find(
       judgeDatastores(
-        [{ kind: EXPOSED.kind, target: EXPOSED.target, port: EXPOSED.port, observed: true, reachable: false }],
-        [{ kind: EXPOSED.kind, target: EXPOSED.target, observed: true, conns: 5, maxConns: 100 }],
+        [
+          {
+            kind: EXPOSED.kind,
+            target: EXPOSED.target,
+            port: EXPOSED.port,
+            observed: true,
+            reachable: false,
+          },
+        ],
+        [
+          {
+            kind: EXPOSED.kind,
+            target: EXPOSED.target,
+            observed: true,
+            conns: 5,
+            maxConns: 100,
+          },
+        ],
       ),
       EXPOSED.kind,
       EXPOSED.target,
@@ -270,8 +412,19 @@ describe("checksPayloadSchema — datastores", () => {
     const r = checksPayloadSchema.safeParse({
       host: "home-server",
       datastores: [
-        { kind: "pg", target: "gons-dashboard", port: 5440, observed: true, reachable: true },
-        { kind: "redis", target: "n8n", observed: false, reason: "not-exposed" },
+        {
+          kind: "pg",
+          target: "gons-dashboard",
+          port: 5440,
+          observed: true,
+          reachable: true,
+        },
+        {
+          kind: "redis",
+          target: "n8n",
+          observed: false,
+          reason: "not-exposed",
+        },
       ],
     });
     expect(r.success).toBe(true);
@@ -286,6 +439,8 @@ describe("checksPayloadSchema — datastores", () => {
   });
 
   it("datastores 가 없어도 유효하다 (에이전트 미갱신 호환)", () => {
-    expect(checksPayloadSchema.safeParse({ host: "home-server" }).success).toBe(true);
+    expect(checksPayloadSchema.safeParse({ host: "home-server" }).success).toBe(
+      true,
+    );
   });
 });

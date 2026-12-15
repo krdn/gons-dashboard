@@ -42,6 +42,17 @@ const HEALTH_PROBE_TIMEOUT_MS = 10_000; // checkHealth 루프 내부 — 루프 
 // 동시 실행 락 (단일 node 프로세스 — 5분 폴링이 최악 9분 경로와 겹치는 것 방지).
 let inFlight = false;
 
+function buildChildDockerEnv(extra = {}) {
+  const childEnv = { ...process.env, ...extra };
+  const trimmedHost = process.env.DOCKER_HOST?.trim();
+  if (trimmedHost && DOCKER_CONTEXT === "default") {
+    childEnv.DOCKER_HOST = trimmedHost;
+  } else {
+    delete childEnv.DOCKER_HOST;
+  }
+  return childEnv;
+}
+
 async function docker(dockerArgs) {
   const cliArgs = buildDockerCliArgs(dockerArgs, {
     dockerContext: DOCKER_CONTEXT,
@@ -49,6 +60,7 @@ async function docker(dockerArgs) {
   });
   const { stdout } = await execFileAsync("docker", cliArgs, {
     timeout: 120_000,
+    env: buildChildDockerEnv(),
   });
   return stdout.trim();
 }
@@ -179,7 +191,7 @@ async function deployDigest(digest) {
   });
   await execFileAsync("docker", cliArgs, {
     timeout: 180_000,
-    env: { ...process.env, APP_IMAGE_REF: buildImageRef(IMAGE_REPO, digest) },
+    env: buildChildDockerEnv({ APP_IMAGE_REF: buildImageRef(IMAGE_REPO, digest) }),
   });
 }
 

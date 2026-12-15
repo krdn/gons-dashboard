@@ -55,15 +55,36 @@ describe("runDocker", () => {
     );
   });
 
-  it("DOCKER_HOST 설정 시 --context 인자를 생략해 docker-socket-proxy 연결이 무시되지 않도록 한다", async () => {
-    process.env.DOCKER_HOST = "tcp://docker-socket-proxy:2375";
+  it("DOCKER_HOST 설정 + 기본 컨텍스트 호출 시 --context를 생략하고 trim된 DOCKER_HOST를 자식 env에 전달한다", async () => {
+    process.env.DOCKER_HOST = "  tcp://docker-socket-proxy:2375  ";
     const out = await runDocker("default", ["container", "ls", "--all"]);
     expect(out).toBe("ok\n");
     expect(mockExecFile).toHaveBeenCalledWith(
       "docker",
       ["container", "ls", "--all"],
-      expect.objectContaining({ timeout: expect.any(Number) }),
+      expect.objectContaining({
+        timeout: expect.any(Number),
+        env: expect.objectContaining({
+          DOCKER_HOST: "tcp://docker-socket-proxy:2375",
+        }),
+      }),
     );
+  });
+
+  it("DOCKER_HOST가 설정되어 있어도 비기본 원격 컨텍스트 호출 시에는 --context를 유지하고 DOCKER_HOST를 자식 env에서 제거한다", async () => {
+    process.env.DOCKER_HOST = "tcp://docker-socket-proxy:2375";
+    await runDocker("remote-ssh-host", ["container", "ls"]);
+    expect(mockExecFile).toHaveBeenCalledWith(
+      "docker",
+      ["--context", "remote-ssh-host", "container", "ls"],
+      expect.objectContaining({
+        timeout: expect.any(Number),
+      }),
+    );
+    const passedOpts = mockExecFile.mock.calls[0]?.[2] as {
+      env?: NodeJS.ProcessEnv;
+    };
+    expect(passedOpts.env?.DOCKER_HOST).toBeUndefined();
   });
 
   it("DOCKER_HOST가 공백 문자열이면 미설정으로 취급해 --context를 유지한다", async () => {

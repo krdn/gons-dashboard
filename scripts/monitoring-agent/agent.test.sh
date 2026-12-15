@@ -309,6 +309,7 @@ check "고아 df 를 /proc 에서 발견한다" "발견" \
 check "잔존 df 가 있으면 새로 띄우지 않는다 (재시작 후에도)" "0|" "$(df_guard_run)"
 
 kill "$ORPHAN_PID" 2>/dev/null; wait "$ORPHAN_PID" 2>/dev/null || true
+ORPHAN_PID=""
 sleep 0.3
 # 사라지면 자동 재개해야 한다 — 안 그러면 한 번 걸린 뒤 영영 수집이 안 된다.
 check "잔존 df 가 사라지면 자동 재개한다" "2" "$(df_guard_run | cut -d'|' -f1)"

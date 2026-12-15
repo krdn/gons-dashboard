@@ -42,15 +42,16 @@ export function buildDeployArgs(composePath, envPath) {
 
 /**
  * docker CLI 호출 인자 조립.
- * DOCKER_HOST 가 설정된 환경에서는 `--context` 를 명시 전달하면 DOCKER_HOST 가 무시되므로 생략한다.
+ * 기본 컨텍스트("default")에서 DOCKER_HOST 가 설정된 경우에만 `--context` 를 생략해
+ * DOCKER_HOST 가 무시되지 않도록 하고, 비기본 컨텍스트에서는 `--context` 를 유지한다.
  * @param {string[]} dockerArgs
  * @param {{ dockerContext?: string, dockerHost?: string }} [opts]
  * @returns {string[]}
  */
 export function buildDockerCliArgs(dockerArgs, opts = {}) {
-  const dockerHost = opts.dockerHost?.trim();
-  if (dockerHost) return [...dockerArgs];
   const ctx = opts.dockerContext ?? "default";
+  const dockerHost = opts.dockerHost?.trim();
+  if (dockerHost && ctx === "default") return [...dockerArgs];
   return ["--context", ctx, ...dockerArgs];
 }
 

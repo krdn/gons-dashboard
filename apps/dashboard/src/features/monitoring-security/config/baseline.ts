@@ -35,7 +35,6 @@ export const ALLOWED_PORTS: readonly string[] = [
   "tcp:0.0.0.0:3000", // gonsai2-dev backend (ufw 가 LAN 만 허용 — 2026-07-28 확인)
   "tcp:0.0.0.0:3002",
   "tcp:0.0.0.0:3010",
-  "tcp:0.0.0.0:3020", // gons-dashboard
   "tcp:0.0.0.0:3030",
   "tcp:0.0.0.0:3100",
   "tcp:0.0.0.0:3200",
@@ -48,11 +47,9 @@ export const ALLOWED_PORTS: readonly string[] = [
   "tcp:0.0.0.0:5435", // timescaledb
   "tcp:0.0.0.0:5437", // voice-postgres
   "tcp:0.0.0.0:5438", // ais-prod-postgres
-  "tcp:0.0.0.0:5440", // gons-dashboard-postgres
   "tcp:0.0.0.0:6380", // news-prod-redis
   "tcp:0.0.0.0:6382", // voice-redis
   "tcp:0.0.0.0:6385", // ais-prod-redis
-  "tcp:0.0.0.0:6390", // gons-dashboard-redis
   "tcp:0.0.0.0:8000",
   "tcp:0.0.0.0:8081",
   "tcp:0.0.0.0:8082",
@@ -61,8 +58,10 @@ export const ALLOWED_PORTS: readonly string[] = [
   "tcp:0.0.0.0:8317", // cli-proxy-api
   "tcp:0.0.0.0:27018",
   "tcp:127.0.0.1:3001",
+  "tcp:127.0.0.1:3020", // gons-dashboard-app (루프백 전용 — Phase 1-B)
   "tcp:127.0.0.1:5434", // n8n-postgres (루프백 — 확장되면 드리프트로 잡힌다)
   "tcp:127.0.0.1:5436", // ais-postgres (루프백)
+  "tcp:127.0.0.1:5440", // gons-dashboard-postgres (루프백 전용 — Phase 1-B)
   "tcp:127.0.0.1:5678",
   "tcp:127.0.0.1:24282",
   "tcp:127.0.0.1:37700",
@@ -75,7 +74,6 @@ export const ALLOWED_PORTS: readonly string[] = [
   "tcp:[::]:445",
   "tcp:[::]:2222",
   "tcp:[::]:3010",
-  "tcp:[::]:3020",
   "tcp:[::]:3030",
   "tcp:[::]:3100",
   "tcp:[::]:3200",
@@ -85,11 +83,9 @@ export const ALLOWED_PORTS: readonly string[] = [
   "tcp:[::]:5435",
   "tcp:[::]:5437",
   "tcp:[::]:5438",
-  "tcp:[::]:5440",
   "tcp:[::]:6380",
   "tcp:[::]:6382",
   "tcp:[::]:6385",
-  "tcp:[::]:6390",
   "tcp:[::]:8000",
   "tcp:[::]:8081",
   "tcp:[::]:8082",

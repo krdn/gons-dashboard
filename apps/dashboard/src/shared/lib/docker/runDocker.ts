@@ -14,8 +14,9 @@ export type RunDockerOpts = {
 
 /**
  * Docker CLI를 셸 보간 없이 안전하게 호출한다.
- * `process.env.DOCKER_HOST`가 비어 있지 않으면 `--context` 플래그를 생략해
- * 소켓 프록시(`DOCKER_HOST=tcp://docker-socket-proxy:2375`)로 라우팅한다.
+ * `process.env.DOCKER_HOST`가 비어 있지 않고 기본 컨텍스트(`default` 또는 `env.DOCKER_DEFAULT_CONTEXT`)를
+ * 호출할 때만 `--context` 플래그를 생략하고 trim된 `DOCKER_HOST`를 전달해 소켓 프록시로 라우팅한다.
+ * 원격 비기본 컨텍스트(`remote-ssh` 등) 호출 시에는 `--context`를 유지하고 자식 `DOCKER_HOST`를 비워 오라우팅을 방지한다.
  */
 export async function runDocker(
   context: string,
@@ -24,10 +25,20 @@ export async function runDocker(
 ): Promise<string> {
   const timeout = opts.timeoutMs ?? env.DOCKER_CMD_TIMEOUT_MS;
   const dockerHost = process.env.DOCKER_HOST?.trim();
-  const cliArgs = dockerHost ? args : ["--context", context, ...args];
+  const isDefaultContext =
+    context === "default" || context === env.DOCKER_DEFAULT_CONTEXT;
+  const useDockerHost = Boolean(dockerHost) && isDefaultContext;
+  const cliArgs = useDockerHost ? args : ["--context", context, ...args];
+  const childEnv: NodeJS.ProcessEnv = { ...process.env };
+  if (useDockerHost) {
+    childEnv.DOCKER_HOST = dockerHost;
+  } else {
+    delete childEnv.DOCKER_HOST;
+  }
   const { stdout } = await runExecFile("docker", cliArgs, {
     timeout,
     maxBuffer: 4 * 1024 * 1024,
+    env: childEnv,
   });
   return stdout;
 }
