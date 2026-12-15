@@ -22,7 +22,8 @@ if [ -z "$WORK" ] || [ ! -d "$WORK" ]; then
   echo "임시 작업 디렉토리를 만들지 못했습니다" >&2
   exit 1
 fi
-trap 'rm -rf "$WORK"' EXIT
+ORPHAN_PID=""
+trap '[ -n "$ORPHAN_PID" ] && kill "$ORPHAN_PID" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 PASS=0
 FAIL=0
@@ -276,10 +277,13 @@ check "회수 불가 df 에서도 나머지 지표는 수집된다" "있음" "$(
 #     아래 테스트는 **에이전트가 띄우지 않은(= 이전 인스턴스가 남긴)** df 를 만들어
 #     그 시나리오를 그대로 재현한다.
 #
-#     comm 은 실행 파일 이름에서 오므로 셸 스크립트 스텁으로는 안 된다(comm 이 sh 가 된다).
-#     실제 바이너리를 df 라는 이름으로 복사해야 comm=df 가 된다.
+#     comm 은 실행 파일 이름에서 오므로 실제 단독 ELF 바이너리를 df 라는 이름으로 복사해
+#     comm=df 를 만든다. (Ubuntu 26.04+ 의 uutils-coreutils `sleep` 은 멀티콜 바이너리라
+#     argv[0]=df 로 실행하면 sleep 대신 df 애플릿으로 분기해 즉시 종료되므로 단독 바이너리인
+#     `sed` + FIFO 블로킹을 사용한다.)
 mkdir -p "$WORK/orphan"
-cp "$(command -v sleep)" "$WORK/orphan/df"
+cp "$(command -v sed)" "$WORK/orphan/df"
+mkfifo "$WORK/orphan/fifo"
 
 df_guard_run() { # → "새 df 호출 수|DISKS_JSON"
   (
@@ -298,13 +302,14 @@ echo "/dev/sda1 100 50 50 50% /"
 exit 0'
 
 # 이전 인스턴스가 남긴 것처럼, 에이전트와 무관한 df 프로세스를 띄운다.
-"$WORK/orphan/df" 30 & ORPHAN_PID=$!
+"$WORK/orphan/df" -n p <>"$WORK/orphan/fifo" >/dev/null 2>&1 & ORPHAN_PID=$!
 sleep 0.3
 check "고아 df 를 /proc 에서 발견한다" "발견" \
   "$( (export METRICS_INGEST_TOKEN=dummy; . "$WORK/lib.sh"; df_running && echo 발견 || echo 못찾음) 2>/dev/null )"
 check "잔존 df 가 있으면 새로 띄우지 않는다 (재시작 후에도)" "0|" "$(df_guard_run)"
 
 kill "$ORPHAN_PID" 2>/dev/null; wait "$ORPHAN_PID" 2>/dev/null || true
+ORPHAN_PID=""
 sleep 0.3
 # 사라지면 자동 재개해야 한다 — 안 그러면 한 번 걸린 뒤 영영 수집이 안 된다.
 check "잔존 df 가 사라지면 자동 재개한다" "2" "$(df_guard_run | cut -d'|' -f1)"

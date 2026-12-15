@@ -35,7 +35,7 @@ WATCH_TIMERS="n8n-backup.timer n8n-update.timer certbot.timer"
 # 포트 빈 값 = 미노출 → 항상 "관찰 불가"(설계상 정상).
 # ⚠️ 판정의 단일 소스는 서버측 features/monitoring-datastore/config/instances.ts —
 # 이 env 와 갈리면 보드에 not-reported / spec-mismatch 로 뜬다. 둘을 함께 갱신할 것.
-DATASTORE_SPECS="pg|gons-dashboard|5440 pg|ais-prod|5438 pg|krdn-timescaledb|5435 pg|voice|5437 pg|n8n|5434 pg|ais|5436 pg|sms-insights| redis|gons-dashboard|6390 redis|ais-prod|6385 redis|news-prod|6380 redis|voice|6382 redis|n8n|"
+DATASTORE_SPECS="pg|gons-dashboard|5440 pg|ais-prod|5438 pg|krdn-timescaledb|5435 pg|voice|5437 pg|n8n|5434 pg|ais|5436 pg|sms-insights| redis|gons-dashboard| redis|ais-prod| redis|news-prod| redis|voice|6382 redis|n8n|"
 # 호스트 cron 판정 스펙 "이름|로그경로|maxAge분" (§C-2)
 # maxAge분 = 주기 + 여유 (매시 잡=75, 매일 잡=1500). 로그가 이 시간 넘게
 # 갱신 안 되면 서버가 "실행 흔적 없음" 판정 (warning, 2배 초과 시 critical).
@@ -154,14 +154,14 @@ journalctl -u gons-monitoring-agent -n 20 --no-pager
     | 대상 | 기대 |
     |---|---|
     | 살아있는 PG (5440) | `reachable:true` |
-    | 살아있는 Redis (6390) | `reachable:true` |
+    | 살아있는 Redis (예: 6382; 6380/6385/6390은 Phase 1에서 제거됨) | `reachable:true` |
     | 닫힌 포트 (5999) | `reachable:false` |
     | **다른 프로토콜 (nginx 80)** | `reachable:false` ← 화이트리스트가 없으면 여기서 오탐 |
     | **비밀번호 걸린 Redis** | `reachable:true` ← `-NOAUTH ...` 도 살아있다는 증거 |
 
     ```bash
     HOST_NAME=home-server \
-      DATASTORE_SPECS='pg|live|5440 redis|live|6390 pg|closed|5999 pg|wrongproto|80' \
+      DATASTORE_SPECS='pg|live|5440 redis|live|6382 pg|closed|5999 pg|wrongproto|80' \
       /opt/gons/monitoring-agent/agent.sh --dry-run | tr ',' '\n' | grep -A99 datastores
     ```
   - 프로브는 대상당 약 1초(응답 대기) 순차 실행 — 12개면 정상 시 ~10초.

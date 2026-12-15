@@ -6,8 +6,8 @@
 // env 가 낡아 목록이 갈리면 보드에 unknown(관측 공백)으로 드러나야지
 // 조용히 점검 대상에서 빠지면 안 된다. 갱신 시 README 의 env 예시도 함께.
 //
-// 실측 2026-07-20: 노출 10개(PG 6 + Redis 4) 리스닝 확인, 미노출 2건은 포트 없음.
-// container 는 12개 전부 실재 확인 — Phase 4 §J 심층지표는 미노출 2건도 관측한다.
+// 실측 2026-07-20 + Phase 1-A/1-B 하드닝(2026-12-15): 노출 7개(PG 6 + Redis 1), 미노출 5건(sms-insights PG, gons-dashboard·ais-prod·news-prod·n8n Redis).
+// container 는 12개 전부 실재 확인 — Phase 4 §J 심층지표(docker exec)는 미노출 5건도 관측한다.
 
 export interface DatastoreInstance {
   kind: "pg" | "redis";
@@ -32,17 +32,45 @@ export interface DatastoreInstance {
 }
 
 export const DATASTORE_INSTANCES: DatastoreInstance[] = [
-  { kind: "pg", target: "gons-dashboard", port: 5440, container: "gons-dashboard-postgres" },
-  { kind: "pg", target: "ais-prod", port: 5438, container: "ais-prod-postgres" },
-  { kind: "pg", target: "krdn-timescaledb", port: 5435, container: "krdn-timescaledb" },
+  {
+    kind: "pg",
+    target: "gons-dashboard",
+    port: 5440,
+    container: "gons-dashboard-postgres",
+  },
+  {
+    kind: "pg",
+    target: "ais-prod",
+    port: 5438,
+    container: "ais-prod-postgres",
+  },
+  {
+    kind: "pg",
+    target: "krdn-timescaledb",
+    port: 5435,
+    container: "krdn-timescaledb",
+  },
   { kind: "pg", target: "voice", port: 5437, container: "voice-postgres" },
   { kind: "pg", target: "n8n", port: 5434, container: "n8n-postgres" },
   { kind: "pg", target: "ais", port: 5436, container: "ais-postgres" },
   // 포트 미노출 — 컨테이너 healthcheck 승격은 Phase 4.
   { kind: "pg", target: "sms-insights", container: "sms-insights-postgres" },
-  { kind: "redis", target: "gons-dashboard", port: 6390, container: "gons-dashboard-redis" },
-  { kind: "redis", target: "ais-prod", port: 6385, container: "ais-prod-redis" },
-  { kind: "redis", target: "news-prod", port: 6380, container: "news-prod-redis" },
+  // Phase 1-A/1-B: gons-dashboard(6390)·ais-prod(6385)·news-prod(6380) Redis 호스트 포트 제거 — 내부망 전용 + docker exec 심층지표로 승격 관측.
+  {
+    kind: "redis",
+    target: "gons-dashboard",
+    container: "gons-dashboard-redis",
+  },
+  {
+    kind: "redis",
+    target: "ais-prod",
+    container: "ais-prod-redis",
+  },
+  {
+    kind: "redis",
+    target: "news-prod",
+    container: "news-prod-redis",
+  },
   { kind: "redis", target: "voice", port: 6382, container: "voice-redis" },
   { kind: "redis", target: "n8n", container: "n8n-redis" },
 ];

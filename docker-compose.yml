@@ -2,16 +2,19 @@
 #
 # 배포 대상: 192.168.0.5 (docker context: home-server)
 #
-# 컨테이너 4개:
-#   - gons-dashboard-postgres : Postgres 16, 포트 5440 → 5432
-#   - gons-dashboard-redis    : Redis 7, 포트 6390 → 6379
-#   - gons-dashboard-app      : Next.js, 포트 3020 (Sprint 1.6에서 추가)
-#   - gons-dashboard-cron     : node-cron worker (Sprint 3에서 추가)
-#
-# Sprint 1.4: 인프라(postgres + redis)만 먼저 띄움. app/cron은 코드가 갖춰지는
-# Sprint 1.6/Sprint 3에서 활성화.
+# 컨테이너 5개:
+#   - gons-dashboard-postgres     : Postgres 16, 루프백 전용 127.0.0.1:5440 → 5432
+#   - gons-dashboard-redis        : Redis 7, 내부 네트워크 전용 (호스트 포트 미노출)
+#   - gons-dashboard-docker-proxy : HAProxy 기반 최소권한 Docker API 프록시 (1:1 내부망 격리)
+#   - gons-dashboard-app          : Next.js, 루프백 전용 127.0.0.1:3020 → 3020
+#   - gons-dashboard-cron         : node-cron worker (Docker 소켓·호스트 마운트 완전 분리)
 
 name: gons-dashboard
+
+networks:
+  default:
+  docker-proxy-internal:
+    internal: true
 
 services:
   postgres:
@@ -25,9 +28,11 @@ services:
       TZ: Asia/Seoul
       PGTZ: Asia/Seoul
     ports:
-      - "5440:5432"
+      - "127.0.0.1:5440:5432"
     volumes:
       - gons_dashboard_pgdata:/var/lib/postgresql/data
+    networks:
+      - default
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-gons} -d ${POSTGRES_DB:-gons_dashboard}"]
       interval: 10s
@@ -35,36 +40,129 @@ services:
       retries: 5
 
   redis:
+    # 운영 gons-image-preserve.json (-f override)의 services.redis.image digest 핀과 호환 유지.
+    # cap_drop: [ALL] 환경에서 root → gosu(setuid/setgid) 전환 실패를 막기 위해 비루트 redis 유저로 직행한다.
     image: redis:7-alpine
     container_name: gons-dashboard-redis
     restart: unless-stopped
+    user: "redis"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     command: ["redis-server", "--appendonly", "yes"]
     environment:
       TZ: Asia/Seoul
-    ports:
-      - "6390:6379"
     volumes:
       - gons_dashboard_redisdata:/data
+    networks:
+      - default
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
 
+  docker-socket-proxy:
+    # tecnativa/docker-socket-proxy:lts (HAProxy 3.4.9-alpine LTS) 공식 멀티아키텍처 인덱스 digest 핀닝.
+    # 오직 1:1 전용 내부 네트워크(docker-proxy-internal, internal: true)에만 연결해
+    # postgres·redis·cron의 무인증 TCP 2375 접근을 원천 차단한다.
+    image: tecnativa/docker-socket-proxy@sha256:411fc62cb99f22a1f50d65d8afee6d8c45de5924fa716d1897bcadb5b8bbe19f
+    container_name: gons-dashboard-docker-proxy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev,size=16m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      CONTAINERS: 1
+      INFO: 0
+      VERSION: 1
+      PING: 1
+      EVENTS: 0
+      POST: 0
+      ALLOW_START: 1
+      ALLOW_STOP: 1
+      ALLOW_RESTARTS: 1
+      EXEC: 0
+      IMAGES: 0
+      BUILD: 0
+      COMMIT: 0
+      VOLUMES: 0
+      NETWORKS: 0
+      SYSTEM: 0
+      AUTH: 0
+    # 업스트림 기본 haproxy.cfg.template 은:
+    # 1) POST=0 에서 ALLOW_START/STOP/RESTARTS 까지 403 차단하고(#101), POST=1 + CONTAINERS=1 은 컨테이너 생성을 열어버리며(#114),
+    # 2) 포괄 CONTAINERS=1 이 /containers/{id}/json(.Config.Env 평문 시크릿)·logs·top·archive·export·attach 를 모두 노출한다(#182, #189, #195).
+    # 이에 따라 tmpfs(/tmp/haproxy.cfg)에 Upgrade/비정규 경로(%, //, .., /./) 선제 차단, 정확한 method GET 전용 엄격 화이트리스트
+    # (/_ping, /version, /containers/json, /containers/{id}/stats) 및 16진수 컨테이너 ID 한정 생명주기 POST(start/stop/restart)만
+    # 허용하는 규칙을 생성하고 haproxy -c 문법 검증 후 기동한다.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        ulimit -n 10000 2>/dev/null || true
+        case "$$(printf '%s' "$$DISABLE_IPV6" | tr '[:upper:]' '[:lower:]')" in
+          1|true|yes) BIND_CFG=":2375" ;;
+          *) BIND_CFG="[::]:2375 v4v6" ;;
+        esac
+        sed '/^backend docker-events$$/,$$d' /usr/local/etc/haproxy/haproxy.cfg.template > /tmp/haproxy.cfg
+        cat >> /tmp/haproxy.cfg <<EOF
+        frontend dockerfrontend
+            bind $${BIND_CFG}
+            http-request deny if { req.fhdr(Upgrade) -m found } || { req.fhdr(Connection) -i -m sub upgrade }
+            http-request deny if { path -m sub % } || { path -m sub // } || { path -m sub .. } || { path -m sub /./ } || { path -m end /. }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/restart$$ } { env(ALLOW_RESTARTS) -m bool }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/stop$$ } { env(ALLOW_STOP) -m bool }
+            http-request allow if METH_POST { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-f0-9]{12,64}/start$$ } { env(ALLOW_START) -m bool }
+            http-request deny unless { method GET }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/_ping$$ } { env(PING) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/version$$ } { env(VERSION) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/json$$ } { env(CONTAINERS) -m bool }
+            http-request allow if { path -m reg -i ^(/v[0-9]+\.[0-9]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/stats$$ } { env(CONTAINERS) -m bool }
+            http-request deny
+            default_backend dockerbackend
+        EOF
+        haproxy -c -f /tmp/haproxy.cfg
+        exec haproxy -W -db -f /tmp/haproxy.cfg
+    networks:
+      - docker-proxy-internal
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2375/_ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
   app:
-    # autopilot 무인 배포가 digest 직접 핀(@sha256:)으로 교체할 수 있도록 ref 전체를 변수화.
+    # autopilot 무인 배포 또는 운영 배포가 digest 직접 핀(@sha256:)으로 교체할 수 있도록 ref 전체를 변수화.
     # 수동 배포 시엔 미설정 → 기본 :latest. compose 가 :${TAG} 형식이면 digest pin 불가하므로 ref 변수 필수.
     image: ${APP_IMAGE_REF:-ghcr.io/krdn/gons-dashboard:latest}
     container_name: gons-dashboard-app
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      docker-socket-proxy:
+        condition: service_healthy
     environment:
       NODE_ENV: production
       TZ: Asia/Seoul
+      # ULA IPv6 환경에서 Telegram 등 외부 API 타임아웃 방지 (기존 gons-dashboard-ipv4.override.yml 흡수)
+      NODE_OPTIONS: "--dns-result-order=ipv4first --no-network-family-autoselection"
       DATABASE_URL: postgresql://${POSTGRES_USER:-gons}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gons_dashboard}
       REDIS_URL: redis://redis:6379
       NEXTAUTH_URL: ${NEXTAUTH_URL}
@@ -84,8 +182,9 @@ services:
       PLAYMCP_GATEWAY_URL: ${PLAYMCP_GATEWAY_URL:-https://playmcp.kakao.com/mcp}
       PLAYMCP_CLIENT_ID: ${PLAYMCP_CLIENT_ID}
       PLAYMCP_BOOTSTRAP_OTT: ${PLAYMCP_BOOTSTRAP_OTT:-}
-      # 서버 인프라 모니터 v0.1+
+      # 서버 인프라 모니터 v0.1+ (raw docker.sock 마운트 대신 1:1 격리된 docker-socket-proxy 경유)
       ADMIN_EMAILS: ${ADMIN_EMAILS}
+      DOCKER_HOST: tcp://docker-socket-proxy:2375
       DOCKER_DEFAULT_CONTEXT: ${DOCKER_DEFAULT_CONTEXT:-default}
       DOCKER_CMD_TIMEOUT_MS: ${DOCKER_CMD_TIMEOUT_MS:-10000}
       # MCP mediator (Calendar MCP 파일럿)
@@ -112,11 +211,10 @@ services:
       # 실측(일일 peak ~5000원) 대비 비현실적이라 정상 사용/cron 을 조기 트립시킴.
       SAJU_LLM_DAILY_BUDGET_KRW: ${SAJU_LLM_DAILY_BUDGET_KRW:-20000}
     ports:
-      - "3020:3020"
-    volumes:
-      # server-monitor: 호스트 docker daemon에 접근.
-      # runDocker()가 `docker --context default ...` → /var/run/docker.sock 경유로 호스트 컨테이너 조회/액션.
-      - /var/run/docker.sock:/var/run/docker.sock
+      - "127.0.0.1:3020:3020"
+    networks:
+      - default
+      - docker-proxy-internal
     healthcheck:
       test:
         ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:3020/api/health"]
@@ -129,6 +227,10 @@ services:
     image: ghcr.io/krdn/gons-dashboard-cron:${APP_IMAGE_TAG:-latest}
     container_name: gons-dashboard-cron
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     depends_on:
       app:
         condition: service_healthy
@@ -136,22 +238,10 @@ services:
       TZ: Asia/Seoul
       APP_URL: http://app:3020
       CRON_BEARER_TOKEN: ${CRON_BEARER_TOKEN}
-      # autopilot 무인 배포 (cron 안에서 app 재배포 — self-kill 회피)
-      AUTOPILOT_DEPLOY: ${AUTOPILOT_DEPLOY:-off}
-      AUTOPILOT_DOCKER_CONTEXT: default
-      AUTOPILOT_COMPOSE_PATH: /home/gon/projects/gon/gons-dashboard/docker-compose.yml
-      AUTOPILOT_ENV_PATH: /home/gon/projects/gon/gons-dashboard/.env
-      AUTOPILOT_ROLLEDBACK_FILE: /signal/.autopilot-rolledback
-    volumes:
-      # autopilot: 호스트 docker daemon 접근 (app 재배포·롤백용)
-      - /var/run/docker.sock:/var/run/docker.sock
-      # 레포 디렉토리는 ro (compose 파일 읽기 — Gotcha #8 절대경로).
-      - /home/gon/projects/gon/gons-dashboard:/home/gon/projects/gon/gons-dashboard:ro
-      # .env 단일 파일만 rw 로 nested override — 배포 영속화용 APP_IMAGE_REF in-place 갱신.
-      # 모든 compose up(watcher·수동·재부팅 복구)이 .env 를 자동으로 읽으므로 배포가 영속된다.
-      - /home/gon/projects/gon/gons-dashboard/.env:/home/gon/projects/gon/gons-dashboard/.env:rw
-      # 롤백 차단 digest 단일 소스 (rw).
-      - /home/gon/projects/gon/gons-dashboard/.autopilot-signal:/signal
+      # 운영 실측 AUTOPILOT_DEPLOY=off — 컨테이너 내부 Docker 소켓·호스트 레포·.env:rw 마운트 완전 제거
+      AUTOPILOT_DEPLOY: "off"
+    networks:
+      - default
 
 volumes:
   gons_dashboard_pgdata:

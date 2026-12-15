@@ -46,7 +46,10 @@ describe("judgeSecurity — 관측 공백", () => {
 describe("judgeSecurity — iptables (인터넷 방어선)", () => {
   test("체인 삭제(present:false)는 unknown 이 아니라 critical", () => {
     // 관측 실패와 체인 삭제를 뭉개면 방어선 소멸에 관제가 침묵한다.
-    const v = byKind({ iptables: { observed: true, present: false } }, "iptables");
+    const v = byKind(
+      { iptables: { observed: true, present: false } },
+      "iptables",
+    );
     expect(v.status).toBe("critical");
     expect(v.detail.present).toBe(false);
   });
@@ -129,14 +132,14 @@ describe("judgeSecurity — fail2ban", () => {
 
 describe("judgeSecurity — ufw", () => {
   test("inactive 는 critical", () => {
-    expect(byKind({ ufw: { observed: true, active: false } }, "ufw").status).toBe(
-      "critical",
-    );
+    expect(
+      byKind({ ufw: { observed: true, active: false } }, "ufw").status,
+    ).toBe("critical");
   });
   test("active 는 ok", () => {
-    expect(byKind({ ufw: { observed: true, active: true } }, "ufw").status).toBe(
-      "ok",
-    );
+    expect(
+      byKind({ ufw: { observed: true, active: true } }, "ufw").status,
+    ).toBe("ok");
   });
 });
 
@@ -169,6 +172,65 @@ describe("judgeSecurity — 포트 드리프트", () => {
   test("빈 목록은 위반 없음 (사라진 포트는 무이벤트)", () => {
     const v = byKind({ ports: { observed: true, entries: [] } }, "portdrift");
     expect(v.status).toBe("ok");
+  });
+
+  test("Phase 1-A/1-B: gons-dashboard·ai-signalcraft·news-sentiment 루프백 포트 8종은 허용된다", () => {
+    const allowedLoopback = [
+      "tcp:127.0.0.1:3010",
+      "tcp:127.0.0.1:3020",
+      "tcp:127.0.0.1:3300",
+      "tcp:127.0.0.1:3401",
+      "tcp:127.0.0.1:5433",
+      "tcp:127.0.0.1:5438",
+      "tcp:127.0.0.1:5440",
+      "tcp:127.0.0.1:8000",
+    ];
+    const v = byKind(
+      {
+        ports: {
+          observed: true,
+          entries: allowedLoopback,
+        },
+      },
+      "portdrift",
+    );
+    expect(v.status).toBe("ok");
+  });
+
+  test("Phase 1-A/1-B: 루프백 전환 포트 8종의 0.0.0.0/[::] 재노출 및 제거된 Redis 포트 3종(6380/6385/6390) 리스닝은 warning으로 탐지한다", () => {
+    const regressed = [
+      "tcp:0.0.0.0:3010",
+      "tcp:[::]:3010",
+      "tcp:0.0.0.0:3020",
+      "tcp:[::]:3020",
+      "tcp:0.0.0.0:3300",
+      "tcp:[::]:3300",
+      "tcp:0.0.0.0:3401",
+      "tcp:[::]:3401",
+      "tcp:0.0.0.0:5433",
+      "tcp:[::]:5433",
+      "tcp:0.0.0.0:5438",
+      "tcp:[::]:5438",
+      "tcp:0.0.0.0:5440",
+      "tcp:[::]:5440",
+      "tcp:0.0.0.0:8000",
+      "tcp:[::]:8000",
+      "tcp:0.0.0.0:6380",
+      "tcp:[::]:6380",
+      "tcp:127.0.0.1:6380",
+      "tcp:0.0.0.0:6385",
+      "tcp:[::]:6385",
+      "tcp:127.0.0.1:6385",
+      "tcp:0.0.0.0:6390",
+      "tcp:[::]:6390",
+      "tcp:127.0.0.1:6390",
+    ];
+    const v = byKind(
+      { ports: { observed: true, entries: regressed } },
+      "portdrift",
+    );
+    expect(v.status).toBe("warning");
+    expect(v.detail.unexpected).toEqual(regressed);
   });
 });
 
