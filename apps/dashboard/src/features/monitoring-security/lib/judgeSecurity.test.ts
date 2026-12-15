@@ -174,12 +174,22 @@ describe("judgeSecurity — 포트 드리프트", () => {
     expect(v.status).toBe("ok");
   });
 
-  test("Phase 1-B: gons-dashboard 루프백 포트(127.0.0.1:3020, 127.0.0.1:5440)는 허용된다", () => {
+  test("Phase 1-A/1-B: gons-dashboard·ai-signalcraft·news-sentiment 루프백 포트 8종은 허용된다", () => {
+    const allowedLoopback = [
+      "tcp:127.0.0.1:3010",
+      "tcp:127.0.0.1:3020",
+      "tcp:127.0.0.1:3300",
+      "tcp:127.0.0.1:3401",
+      "tcp:127.0.0.1:5433",
+      "tcp:127.0.0.1:5438",
+      "tcp:127.0.0.1:5440",
+      "tcp:127.0.0.1:8000",
+    ];
     const v = byKind(
       {
         ports: {
           observed: true,
-          entries: ["tcp:127.0.0.1:3020", "tcp:127.0.0.1:5440"],
+          entries: allowedLoopback,
         },
       },
       "portdrift",
@@ -187,12 +197,30 @@ describe("judgeSecurity — 포트 드리프트", () => {
     expect(v.status).toBe("ok");
   });
 
-  test("Phase 1-B: 3020·5440의 0.0.0.0/[::] 재노출 및 제거된 6390 리스닝은 warning으로 탐지한다", () => {
+  test("Phase 1-A/1-B: 루프백 전환 포트 8종의 0.0.0.0/[::] 재노출 및 제거된 Redis 포트 3종(6380/6385/6390) 리스닝은 warning으로 탐지한다", () => {
     const regressed = [
+      "tcp:0.0.0.0:3010",
+      "tcp:[::]:3010",
       "tcp:0.0.0.0:3020",
       "tcp:[::]:3020",
+      "tcp:0.0.0.0:3300",
+      "tcp:[::]:3300",
+      "tcp:0.0.0.0:3401",
+      "tcp:[::]:3401",
+      "tcp:0.0.0.0:5433",
+      "tcp:[::]:5433",
+      "tcp:0.0.0.0:5438",
+      "tcp:[::]:5438",
       "tcp:0.0.0.0:5440",
       "tcp:[::]:5440",
+      "tcp:0.0.0.0:8000",
+      "tcp:[::]:8000",
+      "tcp:0.0.0.0:6380",
+      "tcp:[::]:6380",
+      "tcp:127.0.0.1:6380",
+      "tcp:0.0.0.0:6385",
+      "tcp:[::]:6385",
+      "tcp:127.0.0.1:6385",
       "tcp:0.0.0.0:6390",
       "tcp:[::]:6390",
       "tcp:127.0.0.1:6390",

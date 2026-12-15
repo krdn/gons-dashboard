@@ -136,41 +136,49 @@ describe("judgeDatastores", () => {
   });
 
   it("PG 와 Redis 의 동명 인스턴스가 서로의 판정을 덮어쓰지 않는다", () => {
-    // ais-prod 는 PG(5438)·Redis(6385) 양쪽에 호스트 포트로 존재한다.
+    // voice 는 PG(5437)·Redis(6382) 양쪽에 호스트 포트로 존재한다.
     // target 만으로 매칭하면 Redis 관측치가 PG 행에 붙는다.
     const pg = DATASTORE_INSTANCES.find(
-      (i) => i.kind === "pg" && i.target === "ais-prod",
+      (i) => i.kind === "pg" && i.target === "voice",
     )!;
     const redis = DATASTORE_INSTANCES.find(
-      (i) => i.kind === "redis" && i.target === "ais-prod",
+      (i) => i.kind === "redis" && i.target === "voice",
     )!;
     const verdicts = judgeDatastores([
       {
         kind: "pg",
-        target: "ais-prod",
+        target: "voice",
         port: pg.port,
         observed: true,
         reachable: true,
       },
       {
         kind: "redis",
-        target: "ais-prod",
+        target: "voice",
         port: redis.port,
         observed: true,
         reachable: false,
       },
     ]);
-    expect(find(verdicts, "pg", "ais-prod").status).toBe("ok");
-    expect(find(verdicts, "redis", "ais-prod").status).toBe("critical");
+    expect(find(verdicts, "pg", "voice").status).toBe("ok");
+    expect(find(verdicts, "redis", "voice").status).toBe("critical");
   });
 
-  it("Phase 1-B: gons-dashboard Redis(포트 6390 제거)는 미노출로 취급되어 오탐 critical을 내지 않고 docker exec 지표로 ok 승격된다", () => {
-    const redis = DATASTORE_INSTANCES.find(
-      (i) => i.kind === "redis" && i.target === "gons-dashboard",
-    )!;
-    expect(redis.port).toBeUndefined();
+  it("Phase 1-A/1-B: 호스트 포트가 제거된 Redis 3종(gons-dashboard·ais-prod·news-prod)은 미노출로 취급되어 오탐 critical을 내지 않고 docker exec 지표로 ok 승격된다", () => {
+    const removedRedisPorts = [
+      { target: "gons-dashboard", legacyPort: 6390 },
+      { target: "ais-prod", legacyPort: 6385 },
+      { target: "news-prod", legacyPort: 6380 },
+    ] as const;
 
-    // 컷오버 중 구 에이전트가 6390 실패를 보고하더라도 critical 경보가 아닌 not-exposed unknown이어야 한다.
+    for (const { target } of removedRedisPorts) {
+      const redis = DATASTORE_INSTANCES.find(
+        (i) => i.kind === "redis" && i.target === target,
+      )!;
+      expect(redis.port).toBeUndefined();
+    }
+
+    // 컷오버 중 구 에이전트가 제거된 포트(6390/6385/6380) 실패를 보고하더라도 critical 경보가 아닌 not-exposed unknown이어야 한다.
     const staleReport = judgeDatastores([
       {
         kind: "pg",
@@ -180,20 +188,29 @@ describe("judgeDatastores", () => {
         reachable: true,
       },
       {
-        kind: "redis",
-        target: "gons-dashboard",
-        port: 6390,
+        kind: "pg",
+        target: "ais-prod",
+        port: 5438,
         observed: true,
-        reachable: false,
+        reachable: true,
       },
+      ...removedRedisPorts.map(({ target, legacyPort }) => ({
+        kind: "redis" as const,
+        target,
+        port: legacyPort,
+        observed: true as const,
+        reachable: false,
+      })),
     ]);
     expect(find(staleReport, "pg", "gons-dashboard").status).toBe("ok");
-    expect(find(staleReport, "redis", "gons-dashboard").status).toBe("unknown");
-    expect(find(staleReport, "redis", "gons-dashboard").detail.reason).toBe(
-      "not-exposed",
-    );
+    expect(find(staleReport, "pg", "ais-prod").status).toBe("ok");
+    for (const { target } of removedRedisPorts) {
+      const v = find(staleReport, "redis", target);
+      expect(v.status).toBe("unknown");
+      expect(v.detail.reason).toBe("not-exposed");
+    }
 
-    // gons-security-collect.sh 의 docker exec 심층지표가 들어오면 ok 로 승격된다.
+    // gons-security-collect.sh 의 docker exec 심층지표가 들어오면 3종 모두 ok 로 승격된다.
     const promoted = judgeDatastores(
       [
         {
@@ -203,20 +220,26 @@ describe("judgeDatastores", () => {
           observed: true,
           reachable: true,
         },
-      ],
-      [
         {
-          kind: "redis",
-          target: "gons-dashboard",
+          kind: "pg",
+          target: "ais-prod",
+          port: 5438,
           observed: true,
-          memBytes: 2 * 1024 * 1024,
+          reachable: true,
         },
       ],
+      removedRedisPorts.map(({ target }) => ({
+        kind: "redis" as const,
+        target,
+        observed: true as const,
+        memBytes: 2 * 1024 * 1024,
+      })),
     );
-    expect(find(promoted, "redis", "gons-dashboard").status).toBe("ok");
-    expect(find(promoted, "redis", "gons-dashboard").detail.via).toBe(
-      "docker-exec",
-    );
+    for (const { target } of removedRedisPorts) {
+      const v = find(promoted, "redis", target);
+      expect(v.status).toBe("ok");
+      expect(v.detail.via).toBe("docker-exec");
+    }
   });
 
   it("같은 (kind,target) 이 중복 보고되면 순서와 무관하게 unknown(duplicate-report)", () => {
